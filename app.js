@@ -37,6 +37,11 @@ const view = $("#view");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = n => String(n || 1).padStart(2, "0");
 const arr = v => (Array.isArray(v) ? v : []);
+function setCount(el, n) {
+  if (!el) return;
+  const t = kfmt(n);
+  if (el.textContent !== t) { el.textContent = t; el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); }
+}
 const toDate = ts => (ts?.toDate ? ts.toDate() : ts instanceof Date ? ts : null);
 const TAGS = ["new city", "new job", "heartbreak", "glow up", "figuring it out", "side quest", "nothing yet"];
 const PUBLIC = ["welcome", "login", "signup"];
@@ -275,7 +280,7 @@ function postCard(p, i = 0, animate = true) {
   return `<article class="post ${animate ? "rise" : ""}" style="--i:${i}" data-id="${p.id}">
     <div class="phead"><a class="who" href="#/profile/${p.authorId}">${avatar({ name: p.authorName, photoURL: p.authorPhoto }, 38, true)}<span><b>${esc(p.authorName)}</b><i class="mono">@${esc(p.authorUsername)} · ${ago(p.createdAt)}</i></span></a><button class="ghost-ic" data-menu aria-label="More">${ico("dots")}</button></div>
     ${media}
-    <a class="chapbar" href="#/story/${p.storyId}"><span class="live"></span><span class="mono">${fin ? "FINISHED" : "STILL UNFOLDING"}</span><span class="grow"></span><span class="mono">CH. ${pad(p.chapter)}</span>${ico("layers")}</a>
+    <a class="chapbar" href="#/story/${p.storyId}"><span class="live"></span><span class="mono slabel">${fin ? "FINISHED" : "STILL UNFOLDING"}</span><span class="grow"></span><span class="mono">CH. ${pad(p.chapter)}</span>${ico("layers")}</a>
     ${cap ? `<p class="cap">${esc(cap)}</p>` : ""}
     <div class="acts">
       <button class="act ${liked ? "liked" : ""}" data-like>${ico("heart")}<span>${kfmt(p.likeCount || 0)}</span></button>
@@ -331,13 +336,28 @@ async function sendComment(pathArr, text, ctx) {
 }
 function mountComments(box, pathArr, onCount) {
   const q = query(collection(db, ...pathArr, "comments"), orderBy("createdAt", "asc"), limit(100));
+  const cmtHTML = c => `<div class="cmt" data-id="${c.id}"><a href="#/profile/${c.authorId}">${avatar({ name: c.authorName, photoURL: c.authorPhoto }, 36)}</a>
+      <div class="cbody"><div><b>${esc(c.authorUsername)}</b> <i class="mono">${ago(c.createdAt)}</i></div><p>${esc(c.text)}</p></div>
+      <button class="act ${arr(c.likes).includes(S.user.uid) ? "liked" : ""}" data-cl="${c.id}">${ico("heart")}</button></div>`;
   const un = onSnapshot(q, snap => {
     const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     onCount?.(list.length);
-    box.innerHTML = list.length ? list.map(c => `<div class="cmt"><a href="#/profile/${c.authorId}">${avatar({ name: c.authorName, photoURL: c.authorPhoto }, 36)}</a>
-      <div class="cbody"><div><b>${esc(c.authorUsername)}</b> <i class="mono">${ago(c.createdAt)}</i></div><p>${esc(c.text)}</p></div>
-      <button class="act ${arr(c.likes).includes(S.user.uid) ? "liked" : ""}" data-cl="${c.id}">${ico("heart")}</button></div>`).join("")
-      : `<p class="muted center">No comments yet. Be the first.</p>`;
+    if (!list.length) { box.innerHTML = `<p class="muted center empty-c">No comments yet. Be the first.</p>`; return; }
+    box.querySelector(".empty-c")?.remove();
+    const have = new Map([...box.querySelectorAll(".cmt")].map(e => [e.dataset.id, e]));
+    const keep = new Set(list.map(c => c.id));
+    have.forEach((el, id) => { if (!keep.has(id)) el.remove(); });
+    let added = false;
+    list.forEach((c, i) => {
+      let el = have.get(c.id);
+      if (!el) { const t = document.createElement("template"); t.innerHTML = cmtHTML(c).trim(); el = t.content.firstElementChild; added = true; }
+      else {
+        const tm = el.querySelector(".cbody .mono"); if (tm) tm.textContent = ago(c.createdAt);
+        el.querySelector("[data-cl]")?.classList.toggle("liked", arr(c.likes).includes(S.user.uid));
+      }
+      if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    });
+    if (added && have.size) box.scrollTop = box.scrollHeight;
   }, () => {});
   box.onclick = async e => {
     const b = e.target.closest("[data-cl]"); if (!b) return;
@@ -502,20 +522,46 @@ views.home = () => {
     <div class="story-row" id="storyRow"></div>
     <div class="chips" id="homeChips">${[["all", "everything"], ["unfolding", "unfolding"], ["dump", "photo dumps"], ["thought", "thoughts"]].map(([k, l]) => `<button class="chip ${S.homeFilter === k ? "on" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
     <div id="feed">${skeletonPosts()}</div></section>`;
-  let posts = [], animate = true;
+  let posts = [], rendered = false;
 
+  let storyKey = "";
   const renderStories = () => {
     const seen = new Map();
     posts.forEach(p => { if (p.authorId !== S.user.uid && !seen.has(p.authorId)) seen.set(p.authorId, p); });
+    const key = [...seen.keys()].slice(0, 12).join(",") + "|" + (S.profile?.photoURL || "");
+    if (key === storyKey) return;          // nothing changed → don't touch the DOM
+    storyKey = key;
     $("#storyRow").innerHTML = `<a class="srow-item rise" href="#/new"><span class="sring mine"><span class="plusbadge">${ico("plus")}</span>${avatar(S.profile, 62)}</span><span class="mono">YOUR STORY</span></a>` +
       [...seen.values()].slice(0, 12).map((p, i) => `<a class="srow-item rise" style="--i:${i + 1}" href="#/profile/${p.authorId}"><span class="sring">${avatar({ name: p.authorName, photoURL: p.authorPhoto }, 62)}</span><span class="mono">${esc(p.authorUsername).slice(0, 9)}</span></a>`).join("");
   };
-  const renderFeed = () => {
-    const f = S.homeFilter;
+  const mkPost = (p, i) => { const t = document.createElement("template"); t.innerHTML = postCard(p, i, true).trim(); return t.content.firstElementChild; };
+  const patchPost = (el, p) => {            // update only what changed
+    const lk = $("[data-like]", el);
+    lk.classList.toggle("liked", arr(p.likes).includes(S.user.uid));
+    setCount($("span", lk), p.likeCount || 0);
+    setCount($("[data-comment] span", el), p.commentCount || 0);
+    $("[data-save]", el)?.classList.toggle("saved", S.saved.has(p.id));
+    const sl = $(".slabel", el); if (sl) sl.textContent = S.stories[p.storyId]?.status === "finished" ? "FINISHED" : "STILL UNFOLDING";
+    const ag = $(".who i", el); if (ag) ag.textContent = `@${p.authorUsername} · ${ago(p.createdAt)}`;
+  };
+  const renderFeed = (rebuild = false) => {
+    const feed = $("#feed"), f = S.homeFilter;
     const list = posts.filter(p => f === "all" ? true : f === "dump" ? p.type === "dump" : f === "thought" ? p.type === "thought" : S.stories[p.storyId]?.status !== "finished");
-    $("#feed").innerHTML = list.length ? list.map((p, i) => postCard(p, i, animate)).join("")
-      : emptyState("🌱", "Nothing unfolding yet", f === "all" ? "Be the first to start a story." : "Nothing in this view yet.", `<a class="btn small" href="#/new">Start a story</a>`);
-    animate = false;
+    if (!list.length) {
+      feed.innerHTML = emptyState("🌱", "Nothing unfolding yet", f === "all" ? "Be the first to start a story." : "Nothing in this view yet.", `<a class="btn small" href="#/new">Start a story</a>`);
+      rendered = true; return;
+    }
+    const stagger = rebuild || !rendered;
+    if (rebuild || feed.querySelector(".sk-post, .empty")) feed.innerHTML = "";
+    const have = new Map([...feed.children].filter(e => e.dataset?.id).map(e => [e.dataset.id, e]));
+    const keep = new Set(list.map(p => p.id));
+    have.forEach((el, id) => { if (!keep.has(id)) el.remove(); });
+    list.forEach((p, i) => {
+      let el = have.get(p.id);
+      if (!el) el = mkPost(p, stagger ? i : 0); else patchPost(el, p);
+      if (feed.children[i] !== el) feed.insertBefore(el, feed.children[i] || null);
+    });
+    rendered = true;
   };
   sub(onSnapshot(query(collection(db, "stories"), orderBy("createdAt", "desc"), limit(60)), s => {
     S.stories = Object.fromEntries(s.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
@@ -530,7 +576,7 @@ views.home = () => {
   $("#homeChips").onclick = e => {
     const b = e.target.closest("[data-f]"); if (!b) return;
     S.homeFilter = b.dataset.f; $$("#homeChips .chip").forEach(c => c.classList.toggle("on", c === b));
-    animate = true; renderFeed();
+    renderFeed(true);
   };
   $("#feed").onclick = async e => {
     const card = e.target.closest(".post"); if (!card) return;
@@ -709,7 +755,8 @@ views.new = async () => {
 /* ----- Story ----- */
 views.story = r => {
   const id = r.arg;
-  let story = null, chapters = [], following = false, loaded = false;
+  let story = null, chapters = [], following = false, painted = false, lS = false, lC = false, lF = false;
+  const rz = () => (painted ? "" : "rise");
   view.innerHTML = `<section class="page story">
     <header class="bar">${backBtn()}<span class="mono dark">STORY</span><button class="round" id="stMenu" aria-label="More">${ico("dots")}</button></header>
     <div class="story-main" id="stBody"><div class="sk" style="height:300px;margin:16px"></div></div>
@@ -717,22 +764,24 @@ views.story = r => {
     ${composerHTML("add your two cents…")}</section>`;
   const mine = () => story && story.ownerId === S.user.uid;
   const paint = () => {
+    if (!(lS && lC && lF)) return;
     if (!story) { $("#stBody").innerHTML = emptyState("🫥", "Story not found", "It may have been deleted."); return; }
     const sorted = [...chapters].sort((a, b) => (b.chapter || 0) - (a.chapter || 0));
     const cover = sorted.find(c => c.images?.length);
     const fin = story.status === "finished";
     $("#stBody").innerHTML = `<div class="pad-x">
-      <span class="sticker tilt rise">${fin ? "Finished" : "Still unfolding"}</span>
-      <h1 class="stitle rise" style="--i:1">${esc(story.title)}</h1>
-      <a class="authrow rise" style="--i:2" href="#/profile/${story.ownerId}">${avatar({ name: story.ownerName, photoURL: story.ownerPhoto }, 40, true)}<span><b>${esc(story.ownerUsername)}</b><i class="mono">STARTED ${agoLong(story.createdAt)} · ${story.chapterCount || sorted.length} CHAPTERS</i></span></a>
-      <div class="btnrow rise" style="--i:3">
+      <span class="sticker tilt ${rz()}">${fin ? "Finished" : "Still unfolding"}</span>
+      <h1 class="stitle ${rz()}" style="--i:1">${esc(story.title)}</h1>
+      <a class="authrow ${rz()}" style="--i:2" href="#/profile/${story.ownerId}">${avatar({ name: story.ownerName, photoURL: story.ownerPhoto }, 40, true)}<span><b>${esc(story.ownerUsername)}</b><i class="mono">STARTED ${agoLong(story.createdAt)} · ${story.chapterCount || sorted.length} CHAPTERS</i></span></a>
+      <div class="btnrow ${rz()}" style="--i:3">
         ${mine() ? `<a class="btn small" href="#/new">${ico("plus")} Add chapter</a>` : `<button class="btn small ${following ? "done" : ""}" id="fa">${following ? ico("check") + " Following along" : ico("plus") + " Follow along"}</button>`}
         <button class="btn small ghost" id="shr">Share</button>
       </div></div>
-      ${cover ? `<div class="hero-img rise" style="--i:4"><img src="${esc(cl(cover.images[0], 900))}" alt=""><span class="chtag mono">CH. ${pad(cover.chapter)} · ${cover === sorted[0] ? "NOW" : agoLong(cover.createdAt)}</span></div>` : ""}
-      <div class="timeline pad-x">${sorted.map((c, i) => `<button class="tl-item rise" style="--i:${i + 5}" data-c="${c.id}"><span class="node ${i === 0 ? "now" : ""}"></span><span class="mono">CH. ${pad(c.chapter)} · ${i === 0 ? "NOW" : agoLong(c.createdAt)}</span><b>${esc(c.title || c.text?.slice(0, 40) || "Untitled chapter")}</b>${c.text && c.type !== "thought" ? `<small>${esc(c.text.slice(0, 90))}</small>` : c.type === "thought" ? `<small>${esc(c.text.slice(0, 90))}</small>` : ""}</button>`).join("")}</div>`;
+      ${cover ? `<div class="hero-img ${rz()}" style="--i:4"><img src="${esc(cl(cover.images[0], 900))}" alt=""><span class="chtag mono">CH. ${pad(cover.chapter)} · ${cover === sorted[0] ? "NOW" : agoLong(cover.createdAt)}</span></div>` : ""}
+      <div class="timeline pad-x">${sorted.map((c, i) => `<button class="tl-item ${rz()}" style="--i:${i + 5}" data-c="${c.id}"><span class="node ${i === 0 ? "now" : ""}"></span><span class="mono">CH. ${pad(c.chapter)} · ${i === 0 ? "NOW" : agoLong(c.createdAt)}</span><b>${esc(c.title || c.text?.slice(0, 40) || "Untitled chapter")}</b>${c.text && c.type !== "thought" ? `<small>${esc(c.text.slice(0, 90))}</small>` : c.type === "thought" ? `<small>${esc(c.text.slice(0, 90))}</small>` : ""}</button>`).join("")}</div>`;
     const fa = $("#fa"); if (fa) fa.onclick = toggleFollow;
     $("#shr").onclick = () => share("story/" + id, story.title);
+    painted = true;
   };
   async function toggleFollow() {
     const ref = doc(db, "stories", id, "followers", S.user.uid);
@@ -744,9 +793,12 @@ views.story = r => {
       }
     } catch { toast("Couldn't update", "err"); }
   }
-  sub(onSnapshot(doc(db, "stories", id), s => { story = s.exists() ? { id: s.id, ...s.data() } : null; loaded = true; paint(); }, () => { story = null; paint(); }));
-  sub(onSnapshot(query(collection(db, "posts"), where("storyId", "==", id)), s => { chapters = s.docs.map(d => ({ id: d.id, ...d.data() })); if (loaded) paint(); }, () => {}));
-  sub(onSnapshot(doc(db, "stories", id, "followers", S.user.uid), s => { following = s.exists(); if (loaded) paint(); }, () => {}));
+  sub(onSnapshot(doc(db, "stories", id), s => { story = s.exists() ? { id: s.id, ...s.data() } : null; lS = true; paint(); }, () => { story = null; lS = true; paint(); }));
+  sub(onSnapshot(query(collection(db, "posts"), where("storyId", "==", id)), s => { chapters = s.docs.map(d => ({ id: d.id, ...d.data() })); lC = true; paint(); }, () => { lC = true; paint(); }));
+  sub(onSnapshot(doc(db, "stories", id, "followers", S.user.uid), s => { following = s.exists(); lF = true;
+    if (painted) { const fa = $("#fa"); if (fa) { fa.classList.toggle("done", following); fa.innerHTML = following ? ico("check") + " Following along" : ico("plus") + " Follow along"; } }
+    else paint();
+  }, () => { lF = true; paint(); }));
   sub(mountComments($("#stCmts"), ["stories", id], n => { $("#cCount").textContent = `${n} COMMENT${n === 1 ? "" : "S"}`; }));
   const ctx = () => ({ ownerId: story?.ownerId, storyId: id, storyTitle: story?.title, thumb: story?.cover });
   const form = $(".cbar"), input = $(".cinput");
@@ -783,10 +835,11 @@ views.story = r => {
 /* ----- Profile ----- */
 views.profile = r => {
   const uid = r.arg || S.user.uid, own = uid === S.user.uid;
-  let tab = "unfolding", u = null, stories = [], thoughts = [], followers = [], ready = false;
+  let tab = "unfolding", u = null, stories = [], thoughts = [], followers = [], settled = false;
+  const seen = new Set(); const mk = k => { seen.add(k); paint(); };
   view.innerHTML = `<section class="page prof"><div id="pTop"></div><div id="pBody"></div></section>`;
   const paint = () => {
-    if (!ready) return;
+    if (seen.size < 4) return;
     if (!u) { $("#pTop").innerHTML = ""; $("#pBody").innerHTML = notFound("That keeper doesn't exist.").replace('class="page"', 'class="sub-page"'); return; }
     const live = stories.filter(s => s.status !== "finished"), done = stories.filter(s => s.status === "finished");
     const chapters = stories.reduce((a, s) => a + (s.chapterCount || 0), 0);
@@ -824,14 +877,15 @@ views.profile = r => {
       if (isF) { b.delete(a); b.delete(c); } else { b.set(a, { at: serverTimestamp() }); b.set(c, { at: serverTimestamp() }); }
       try { await b.commit(); if (!isF) notify(uid, { type: "follow" }); } catch { toast("Couldn't update", "err"); }
     };
+    if (!settled) { settled = true; setTimeout(() => $(".prof")?.classList.add("settled"), 1400); }
   };
   $("#pBody").onclick = null;
   view.onclick = e => { const b = e.target.closest("[data-pt]"); if (b) { tab = b.dataset.pt; paint(); } };
   sub(() => { view.onclick = null; });
-  sub(onSnapshot(doc(db, "users", uid), s => { u = s.exists() ? { id: s.id, ...s.data() } : null; ready = true; paint(); }, () => { ready = true; paint(); }));
-  sub(onSnapshot(query(collection(db, "stories"), where("ownerId", "==", uid)), s => { stories = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); paint(); }, () => {}));
-  sub(onSnapshot(query(collection(db, "posts"), where("authorId", "==", uid)), s => { thoughts = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === "thought").sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); paint(); }, () => {}));
-  sub(onSnapshot(collection(db, "users", uid, "followers"), s => { followers = s.docs.map(d => d.id); paint(); }, () => {}));
+  sub(onSnapshot(doc(db, "users", uid), s => { u = s.exists() ? { id: s.id, ...s.data() } : null; mk("u"); }, () => mk("u")));
+  sub(onSnapshot(query(collection(db, "stories"), where("ownerId", "==", uid)), s => { stories = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); mk("s"); }, () => mk("s")));
+  sub(onSnapshot(query(collection(db, "posts"), where("authorId", "==", uid)), s => { thoughts = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === "thought").sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); mk("p"); }, () => mk("p")));
+  sub(onSnapshot(collection(db, "users", uid, "followers"), s => { followers = s.docs.map(d => d.id); mk("f"); }, () => mk("f")));
 };
 function toggleTheme() {
   const d = document.documentElement, next = d.dataset.theme === "dark" ? "light" : "dark";
@@ -938,18 +992,25 @@ views.chat = async r => {
     <form class="composer" id="cf" autocomplete="off"><button type="button" class="round" id="cam" aria-label="Photo">${ico("camera")}</button><input id="ci" placeholder="message…" maxlength="500"><button class="sendbtn" aria-label="Send">${ico("send")}</button></form>
     <input type="file" id="cfile" accept="image/*" hidden></section>`;
   const box = $("#msgs");
-  let lastDay = "", firstPaint = true;
+  let lastDay = "", firstPaint = true; const seenMsg = new Set();
+  box.innerHTML = `<p class="muted center hi" style="margin-top:40px">Say hi to ${esc(ou.name)} 👋</p>`;
   sub(onSnapshot(query(collection(db, "chats", cid, "messages"), orderBy("createdAt", "asc"), limit(200)), s => {
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-    lastDay = "";
-    const list = s.docs.map(d => d.data());
-    box.innerHTML = list.length ? list.map(m => {
-      const d = toDate(m.createdAt), day = d ? d.toDateString() : lastDay; let div = "";
-      if (day !== lastDay && d) { lastDay = day; div = `<div class="divider mono">${d.toDateString() === new Date().toDateString() ? "TODAY" : d.toLocaleDateString([], { month: "short", day: "numeric" }).toUpperCase()} · ${esc(clock(d))}</div>`; }
-      return div + `<div class="msg ${m.from === uid ? "me" : ""}">${m.image ? `<img class="mimg" src="${esc(cl(m.image, 500))}" alt="">` : ""}${m.text ? `<div class="bub">${esc(m.text)}</div>` : ""}</div>`;
-    }).join("") : `<p class="muted center" style="margin-top:40px">Say hi to ${esc(ou.name)} 👋</p>`;
-    if (firstPaint || nearBottom) box.scrollTop = box.scrollHeight; firstPaint = false;
-    if (list.length && list[list.length - 1].from !== uid) setDoc(cref, { unread: { [uid]: 0 } }, { merge: true }).catch(() => {});
+    let added = false, mineNew = false;
+    s.docs.forEach(d => {
+      if (seenMsg.has(d.id)) return;      // already on screen → leave it alone
+      seenMsg.add(d.id); added = true;
+      const m = d.data(), dt = toDate(m.createdAt) || new Date(), day = dt.toDateString();
+      let div = "";
+      if (day !== lastDay) { lastDay = day; div = `<div class="divider mono">${day === new Date().toDateString() ? "TODAY" : dt.toLocaleDateString([], { month: "short", day: "numeric" }).toUpperCase()} · ${esc(clock(dt))}</div>`; }
+      box.querySelector(".hi")?.remove();
+      box.insertAdjacentHTML("beforeend", div + `<div class="msg ${m.from === uid ? "me" : ""}" data-id="${d.id}">${m.image ? `<img class="mimg" src="${esc(cl(m.image, 500))}" alt="">` : ""}${m.text ? `<div class="bub">${esc(m.text)}</div>` : ""}</div>`);
+      if (m.from === uid) mineNew = true;
+    });
+    if (added && (firstPaint || nearBottom || mineNew)) box.scrollTop = box.scrollHeight;
+    firstPaint = false;
+    const last = s.docs[s.docs.length - 1]?.data();
+    if (added && last && last.from !== uid) setDoc(cref, { unread: { [uid]: 0 } }, { merge: true }).catch(() => {});
   }, () => { box.innerHTML = `<p class="muted center">Couldn't load messages.</p>`; }));
   const send = async (text, image = "") => {
     const me = S.profile;

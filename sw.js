@@ -1,5 +1,5 @@
 /* My Keep service worker — app shell cache, network-first for our own files */
-const CACHE = "mykeep-v1";
+const CACHE = "mykeep-v2";
 const SHELL = [
   "./", "./index.html", "./style.css", "./app.js", "./manifest.json",
   "./icon-192.png", "./icon-512.png", "./icon-maskable-192.png", "./icon-maskable-512.png",
